@@ -19,6 +19,7 @@
   },
   "homepage": "https://github.com/PRX/github-toolkit#readme",
   "dependencies": {
+    "number-to-words": "^1.2.5",
     "octokit": "^5.0.5"
   },
   "devDependencies": {

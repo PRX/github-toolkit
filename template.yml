@@ -28,6 +28,18 @@ Resources:
       ContentUri: lib/octokit
       Description: Octokit
       RetentionPolicy: Delete
+  NumberToWordsLambdaLayer:
+    Type: AWS::Serverless::LayerVersion
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      CompatibleArchitectures:
+        - arm64
+      CompatibleRuntimes:
+        - nodejs26.x
+      ContentUri: lib/number-to-words
+      Description: Number To Words
+      RetentionPolicy: Delete
 
   WebhookEndpointFunction:
     Type: AWS::Serverless::Function
