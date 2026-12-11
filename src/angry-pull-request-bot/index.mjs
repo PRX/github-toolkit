@@ -1,7 +1,6 @@
 // import { Octokit, App } from "octokit";
 
-export const handler = async (_event) => {
-}
+export const handler = async (_event) => {};
 
 // import { toWords } from "number-to-words";
 
