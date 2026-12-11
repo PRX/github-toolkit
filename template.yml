@@ -105,3 +105,77 @@ Resources:
         - { Key: prx:dev:application, Value: GitHub Toolkit }
       Threshold: 1
       TreatMissingData: notBreaching
+
+  PrBotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Architectures: [arm64]
+      CodeUri: src/angry-pull-request-bot
+      Description: >-
+        Sends PR reminders to Slack
+      Environment:
+        Variables:
+          GITHUB_APP_PRIVATE_KEY: !Sub ${GitHubAppPrivateKey}
+      Events:
+        WeekdayPoller:
+          Properties:
+            Description: >-
+              Invokes the Angry Pull Request Bot
+            Enabled: true
+            Schedule: cron(0 14,18,22 ? * MON-FRI *)
+          Type: Schedule
+      Handler: index.handler
+      Layers:
+        - !Ref OctokitLambdaLayer
+        - !Ref NumberToWordsLambdaLayer
+      MemorySize: 128
+      Policies:
+        - Statement:
+            - Action: events:PutEvents
+              Effect: Allow
+              Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
+          Version: "2012-10-17"
+      Runtime: nodejs26.x
+      Tags:
+        prx:meta:tagging-version: "2021-04-07"
+        prx:cloudformation:stack-name: !Ref AWS::StackName
+        prx:cloudformation:stack-id: !Ref AWS::StackId
+        prx:ops:environment: Production
+        prx:dev:application: GitHub Toolkit
+      Timeout: 10
+  PrBotLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${PrBotFunction}
+      RetentionInDays: 5
+      Tags:
+        - { Key: prx:meta:tagging-version, Value: "2021-04-07" }
+        - { Key: prx:cloudformation:stack-name, Value: !Ref AWS::StackName }
+        - { Key: prx:cloudformation:stack-id, Value: !Ref AWS::StackId }
+        - { Key: prx:ops:environment, Value: Production }
+        - { Key: prx:dev:application, Value: GitHub Toolkit }
+  PrBotErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub WARN [GitHub] Angry PR Bot <prod> FUNCTION ERRORS (${AWS::StackName})
+      AlarmDescription: >-
+        Bot is cranky
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref PrBotFunction
+      EvaluationPeriods: 1
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Period: 60
+      Statistic: Sum
+      Tags:
+        - { Key: prx:meta:tagging-version, Value: "2021-04-07" }
+        - { Key: prx:cloudformation:stack-name, Value: !Ref AWS::StackName }
+        - { Key: prx:cloudformation:stack-id, Value: !Ref AWS::StackId }
+        - { Key: prx:ops:environment, Value: Production }
+        - { Key: prx:dev:application, Value: GitHub Toolkit }
+      Threshold: 1
+      TreatMissingData: notBreaching
