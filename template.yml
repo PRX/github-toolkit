@@ -128,7 +128,7 @@ Resources:
       Layers:
         - !Ref OctokitLambdaLayer
         - !Ref NumberToWordsLambdaLayer
-      MemorySize: 128
+      MemorySize: 256
       Policies:
         - Statement:
             - Action: events:PutEvents
@@ -142,7 +142,7 @@ Resources:
         prx:cloudformation:stack-id: !Ref AWS::StackId
         prx:ops:environment: Production
         prx:dev:application: GitHub Toolkit
-      Timeout: 10
+      Timeout: 30
   PrBotLogGroup:
     Type: AWS::Logs::LogGroup
     DeletionPolicy: Delete

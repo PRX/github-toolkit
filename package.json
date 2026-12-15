@@ -23,6 +23,7 @@
     "octokit": "^5.0.5"
   },
   "devDependencies": {
+    "@aws-sdk/client-eventbridge": "*",
     "@biomejs/biome": "*",
     "@octokit/openapi-webhooks-types": "*",
     "@types/aws-lambda": "*",

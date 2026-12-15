@@ -1,191 +1,341 @@
-// import { Octokit, App } from "octokit";
+/** @import { ScheduledEvent } from "aws-lambda" */
 
-export const handler = async (_event) => {};
+import {
+  EventBridgeClient,
+  PutEventsCommand,
+} from "@aws-sdk/client-eventbridge";
+import { App } from "octokit";
 
-// import { toWords } from "number-to-words";
+/**
+ * @typedef {object} Review
+ * @property {"APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING"} state
+ * @property {{ login: string } | null} author
+ * @property {string | null} submittedAt
+ */
 
-// const client = github.client(process.env.GITHUB_API_TOKEN)
-// client.requestDefaults['headers']['Accept'] = 'application/vnd.github.shadow-cat-preview+json'
-// const prx = client.org('PRX')
-// const pri = client.org('PublicRadioInternational')
+/**
+ * @typedef {object} PullRequestNode
+ * @property {number} number
+ * @property {string} title
+ * @property {string} url
+ * @property {string} createdAt
+ * @property {{ nameWithOwner: string }} repository
+ * @property {{ login: string } | null} author
+ * @property {string} headRefName
+ * @property {string} baseRefName
+ * @property {"APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null} reviewDecision
+ * @property {{ totalCount: number } | null} reviewRequests
+ * @property {{ nodes: Review[] } | null} latestOpinionatedReviews
+ */
 
-// async function pageRepos(org, page = 1, acc = []) {
-//   const result = await org.reposAsync({per_page: 100, page: page})
-//   if (result && result[0].length > 0) {
-//     return pageRepos(org, page + 1, acc.concat(result[0]))
-//   } else {
-//     return acc.concat(result[0])
-//   }
-// }
+const eventbridge = new EventBridgeClient();
 
-// async function getAllRepos(since) {
-//   const [repos1, repos2] = await Promise.all([pageRepos(prx), pageRepos(pri)])
-//   const repos = repos1.concat(repos2)
-//   return repos.filter(repo => new Date(repo.pushed_at) >= since)
-// }
+/**
+ * @param {ScheduledEvent} _event
+ */
+export const handler = async (_event) => {
+  const app = new App({
+    appId: 311508,
+    // If the envar is added directly to the Lambda function it will
+    // probably look like:
+    // -----BEGIN RSA PRIVATE KEY-----\nMIIEo…
+    // with the newlines replaced with literal "\n".
+    // Those will be replaced with real newlines below.
+    // If the envar is added via CloudFormation or AWS SAM, it will
+    // maintain actual newlines and the `replace` will be a no-op.
+    // When generating a private key for a GitHub app, it will download a
+    // .pem file. The contents of that file is the private key.
+    privateKey: process.env.GITHUB_APP_PRIVATE_KEY.replace(/\\n/g, "\n"),
+  });
 
-// async function getOpenPullRequests() {
-//   const oneMonthAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000)
-//   const repos = await getAllRepos(oneMonthAgo)
-//   console.log(`  searching ${repos.length} repos`)
+  const octokit = await app.getInstallationOctokit(35826410);
 
-//   // load open pull requests in parallel
-//   const results = await Promise.all(repos.map(async (r) => {
-//     return (await client.repo(r.full_name).prsAsync())[0]
-//   }))
-//   const pulls = [].concat.apply([], results).filter(p => !p.draft)
-//   console.log(`  found ${pulls.length} pull requests`)
+  /** @type {{ search: { nodes: PullRequestNode[] } }} */
+  const { search } = await octokit.graphql.paginate(
+    `query ($q: String!, $cursor: String) {
+      search(query: $q, type: ISSUE, first: 100, after: $cursor) {
+        nodes {
+          ... on PullRequest {
+            number
+            title
+            url
+            createdAt
+            repository { nameWithOwner }
+            author { login }
+            headRefName
+            baseRefName
+            reviewDecision
+            reviewRequests { totalCount }
+            latestOpinionatedReviews(first: 20) {
+              nodes { state author { login } submittedAt }
+            }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }`,
+    { q: "org:PRX is:pr is:open draft:false" },
+  );
 
-//   // filter pull requests with a recent commit or comment
-//   const good = await Promise.all(pulls.map(p => findReasonToIgnore(p)))
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const staleThreshold = Date.now() - 24 * 60 * 60 * 1000;
 
-//   return good.filter(p => p).sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
-// }
+  const openReadyPrs = search.nodes;
 
-// async function findReasonToIgnore(pull) {
-//   const repo = client.repo(pull.head.repo.full_name)
-//   const pr = client.pr(pull.head.repo.full_name, pull.number)
-//   const title = pull.title || ''
-//   const body = pull.body || ''
-//   if (title.match(/WIP/) || body.match(/WIP/) || body.match(/:construction:/)) {
-//     pull.reason = 'WIP'
-//   } else if (title.match(/HOLD/) || body.match(/^HOLD/)) {
-//     pull.reason = 'HOLD'
-//   } else {
-//     let reviews = []
-//     try {
-//       reviews = (await pr.reviewsAsync())[0]
-//         .filter(r => r.user.login !== 'houndci-bot')
-//         .filter(r => r.user.login !== pull.user.login)
-//     } catch (err) {}
-//     if (reviews.length === 0) {
-//       if (pull.requested_reviewers.length === 0) {
-//         pull.reason = 'NOREVIEWER'
-//       } else {
-//         pull.reason = 'NOREVIEW'
-//       }
-//     } else {
-//       const fourHoursAgo = new Date(Date.now() - 4 * 3600 * 1000)
-//       const reviewedAt = reviews.map(r => new Date(r.submitted_at)).sort()[0]
-//       const updatedAt = new Date(pull.updated_at)
-//       if (reviewedAt < fourHoursAgo && updatedAt < fourHoursAgo) {
-//         pull.reason = 'STALE'
-//         pull.reviews = reviews
-//       } else {
-//         pull.reason = 'OKAY'
-//       }
-//     }
-//   }
-//   return pull
-// }
+  const openReadyDependabotPrs = openReadyPrs.filter((pr) =>
+    ["dependabot", "dependabot[bot]"].includes(pr.author.login),
+  );
+  const openReadyStaleDependabotPrs = openReadyDependabotPrs.filter(
+    (pr) =>
+      !pr.latestOpinionatedReviews?.nodes.some(
+        (r) => r.submittedAt && Date.parse(r.submittedAt) > staleThreshold,
+      ),
+  );
 
-// function angryMessage(num, msg) {
-//   if (num === 1) {
-//     return `There is *ONE* pull request ${msg}`
-//   } else {
-//     const word = converter.toWords(num).toUpperCase()
-//     return `There are *${word}* pull requests ${msg}`
-//   }
-// }
+  const openReadyHumanPrs = openReadyPrs.filter(
+    (pr) => !["dependabot", "dependabot[bot]"].includes(pr.author.login),
+  );
+  const openReadyHumanPrsWithoutReviewers = openReadyHumanPrs.filter(
+    (pr) => pr?.reviewRequests?.totalCount === 0,
+  );
+  const openReadyHumanPrsWithReviewers = openReadyHumanPrs.filter(
+    (pr) => pr?.reviewRequests?.totalCount > 0,
+  );
+  const openReadyApprovedHumanPrs = openReadyHumanPrs.filter((pr) =>
+    pr.latestOpinionatedReviews?.nodes.some((r) => r.state === "APPROVED"),
+  );
+  const openReadyStaleHumanPrsWithReviewers =
+    openReadyHumanPrsWithReviewers.filter(
+      (pr) =>
+        !pr.latestOpinionatedReviews?.nodes.some(
+          (r) => r.submittedAt && Date.parse(r.submittedAt) > staleThreshold,
+        ),
+    );
 
-// function makeSlackFields(pulls, color = 'danger') {
-//   return pulls.map(p => {
-//     let fields = [{value: `*<${p.html_url}|${p.head.repo.name}#${p.number}>* ${p.title}`}]
-//     if (p.user) {
-//       fields.push({value: `Opened by *${p.user.login}* on ${p.created_at.split('T')[0]}`})
-//     }
-//     if (p.reviews && p.reviews.length) {
-//       let logins = {}
-//       p.reviews.forEach(r => logins[r.user.login] = true)
-//       const revs = Object.keys(logins).map(login => `*${login}*`)
-//       fields.push({value: `Reviewers: ${revs.join(' ')}`})
-//     } else if (p.requested_reviewers && p.requested_reviewers.length) {
-//       const revs = p.requested_reviewers.map(r => `*${r.login}*`)
-//       fields.push({value: `Reviewers: ${revs.join(' ')}`})
-//     }
-//     return {color, fields}
-//   })
-// }
+  await eventbridge.send(
+    new PutEventsCommand({
+      Entries: [
+        {
+          Source: "org.prx.cloudtrail-toolkit",
+          DetailType: "Slack Message Relay Message Payload",
+          Detail: JSON.stringify({
+            channel: "CHZTAGBM2", // #sandbox2
+            username: "angry-pull-request-bot",
+            icon_emoji: ":robot_face:",
+            blocks: [
+              {
+                type: "data_table",
+                caption: "Open and ready-for-review pull requests",
+                page_size: 100,
+                rows: [
+                  [
+                    {
+                      type: "raw_text",
+                      text: "🤖",
+                    },
+                    {
+                      type: "raw_text",
+                      text: "✅",
+                    },
+                    {
+                      type: "raw_text",
+                      text: "Pull Request",
+                    },
+                    {
+                      type: "raw_text",
+                      text: "Age",
+                    },
+                    {
+                      type: "raw_text",
+                      text: "Authur",
+                    },
+                    {
+                      type: "raw_text",
+                      text: "Title",
+                    },
+                    {
+                      type: "raw_text",
+                      text: "Visit",
+                    },
+                  ],
+                  ...openReadyPrs.map((pr) => [
+                    {
+                      type: "raw_text",
+                      text: pr.author.login === "dependabot" ? "🤖" : " ",
+                    },
+                    {
+                      type: "raw_text",
+                      text: pr.latestOpinionatedReviews?.nodes.some(
+                        (r) => r.state === "APPROVED",
+                      )
+                        ? "✅"
+                        : " ",
+                    },
+                    {
+                      type: "raw_text",
+                      text: `${pr.repository.nameWithOwner.replace("PRX/", "")}#${pr.number}`,
+                    },
+                    {
+                      type: "raw_number",
+                      value: Math.floor(
+                        (now - Date.parse(pr.createdAt)) / DAY_MS,
+                      ),
+                      text: `${Math.floor((now - Date.parse(pr.createdAt)) / DAY_MS)} days`,
+                    },
+                    {
+                      type: "raw_text",
+                      text: pr.author.login,
+                    },
+                    {
+                      type: "raw_text",
+                      text: pr.title,
+                    },
+                    {
+                      type: "action_cell",
+                      element: {
+                        type: "button",
+                        url: pr.url,
+                        text: {
+                          type: "plain_text",
+                          text: "Open",
+                        },
+                      },
+                    },
+                  ]),
+                ],
+              },
+              {
+                type: "layout",
+                label: "Report Summary",
+                is_label_visible: false,
+                grid_lines: "none",
+                rows: [
+                  {
+                    items: [
+                      {
+                        width: "standard",
+                        block: {
+                          type: "container",
+                          has_header_divider: true,
+                          title: {
+                            type: "plain_text",
+                            text: "Dependabot",
+                            emoji: true,
+                          },
+                          child_blocks: [
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyDependabotPrs.length} Open`,
+                                emoji: true,
+                              },
+                            },
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyStaleDependabotPrs.length} Lonely`,
+                                emoji: true,
+                              },
+                            },
+                          ],
+                        },
+                      },
 
-// function wait(milliseconds) {
-//   return new Promise(r => setTimeout(r, milliseconds))
-// }
-
-// function slackSend(data) {
-//   if (process.env.DEBUG) {
-//     console.log(JSON.stringify(data))
-//     return Promise.resolve(false)
-//   } else {
-//     return slack.send(data)
-//   }
-// }
-
-// console.log('Looking for open pull requests')
-// async function work() {
-//   const pulls = await getOpenPullRequests()
-//   pulls.forEach(p => {
-//     console.log(`    ${p.created_at.split('T')[0]} - ${p.head.repo.name}#${p.number} - ${p.reason}`)
-//   })
-
-//   console.log('Messaging to slack')
-//   const noReviewer = pulls.filter(p => p.reason === 'NOREVIEWER')
-//   const noReviews = pulls.filter(p => p.reason === 'NOREVIEW')
-//   const isStale = pulls.filter(p => p.reason === 'STALE')
-//   const hasAny = noReviewer.length || noReviews.length || isStale.length
-
-//   if (noReviewer.length) {
-//     await slackSend({
-//       text: angryMessage(noReviewer.length, 'with no reviewer!'),
-//       attachments: makeSlackFields(noReviewer, 'danger')
-//     })
-//     await wait(1000)
-//   }
-
-//   if (noReviews.length) {
-//     await slackSend({
-//       text: angryMessage(noReviews.length, 'waiting for review!'),
-//       attachments: makeSlackFields(noReviews, 'warning')
-//     })
-//     await wait(1000)
-//   }
-
-//   if (isStale.length) {
-//     await slackSend({
-//       text: angryMessage(isStale.length, 'starting to look lonely!'),
-//       attachments: makeSlackFields(isStale, '#638d96')
-//     })
-//     await wait(1000)
-//   }
-
-//   if (hasAny) {
-//     const messages = [
-//       `Do everything to the best of your abilities. If you aren't very good at anything, then you will never get anywhere and will be forgotten.`,
-//       `Money doesn't equal success unless you sell stuff on a webpage and get money you don't expect and buy things you don't need.`,
-//       `If the word 'quit' isn't in your vocabulary, how are you going to give up?!?`,
-//       `Never do right the first time what you can put off until tomorrow.`,
-//       `When opportunity knocks, don't answer the door. Wait until cartoons are over.`,
-//       `Don't just complain, flail your arms around and yell a lot. People don't handle volatility well.`,
-//       `If at first you don't succeed, hell... you didn't need that cheese sauce anyway.`,
-//       `If there is light at the end of the tunnel, you are about to get hit by an F-ing train. RUN!!!!!`,
-//       `Imagination is the agenda for the unmotivated and the unintelligible. Lower your expectations and life is much easier.`,
-//       `Dreams are goals that probably won't happen. So, keep playing 'pick 6' lottery!!`,
-//       `Transfer your fear to anger. You will scare people that way and get free stuff sometimes.`,
-//       `As you aspire to inspire, you must perspire by the fire before you retire and expire... like in a tire and green eggs and ham and stuff.`,
-//       `Anything is possible if you have a lot of money or you are really charming.`,
-//       `For every ailment, there is a stronger narcotic.`,
-//       `People are like candles.`,
-//       `If money can't buy happiness, than why are rich people happy?`,
-//       `Why isn't phonetic spelled phonetically?`,
-//     ]
-//     //await slackSend({text: messages[Math.floor(Math.random() * messages.length)]})
-//   }
-
-//   console.log('Done')
-// }
-
-// exports.handler = async function() {
-//   return work().catch(e => {
-//     console.error(e)
-//     throw e
-//   })
-// }
+                      {
+                        width: "standard",
+                        block: {
+                          type: "container",
+                          has_header_divider: true,
+                          title: {
+                            type: "plain_text",
+                            text: "Open PRs",
+                            emoji: true,
+                          },
+                          child_blocks: [
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyHumanPrsWithoutReviewers.length} No Reviewer`,
+                                emoji: true,
+                              },
+                            },
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyHumanPrs.length} Total`,
+                                emoji: true,
+                              },
+                            },
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyApprovedHumanPrs.length} Approved`,
+                                emoji: true,
+                              },
+                            },
+                          ],
+                        },
+                      },
+                      {
+                        width: "standard",
+                        block: {
+                          type: "container",
+                          has_header_divider: true,
+                          title: {
+                            type: "plain_text",
+                            text: "With Reviewers",
+                            emoji: true,
+                          },
+                          child_blocks: [
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyHumanPrsWithReviewers.length} Total`,
+                                emoji: true,
+                              },
+                            },
+                            {
+                              type: "header",
+                              level: 1,
+                              text: {
+                                type: "plain_text",
+                                text: `${openReadyStaleHumanPrsWithReviewers.length} Lonely`,
+                                emoji: true,
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: "context",
+                elements: [
+                  {
+                    type: "mrkdwn",
+                    text: "Dependabot PRs are excluded from most sections.",
+                  },
+                ],
+              },
+            ],
+          }),
+        },
+      ],
+    }),
+  );
+};
