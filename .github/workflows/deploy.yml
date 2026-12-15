@@ -10,6 +10,7 @@ on:
       - yarn.lock
       - lib/**
       - src/**
+      - .github/workflows/deploy.yml
 
 concurrency:
   group: ${{ github.workflow }}
