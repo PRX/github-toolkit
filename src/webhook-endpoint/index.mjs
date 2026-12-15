@@ -1,8 +1,19 @@
+/** @import { APIGatewayProxyEventV2 } from "aws-lambda" */
+/** @import { components } from "@octokit/openapi-webhooks-types" */
+
 import { createHmac } from "node:crypto";
 import { App } from "octokit";
 
+/** @typedef {components["schemas"]} GHCS */
+/** @typedef {GHCS["webhook-issues-opened"] | GHCS["webhook-issues-closed"]} IssuesEvent */
+/** @typedef {GHCS["webhook-pull-request-opened"] | GHCS["webhook-pull-request-closed"]} PullRequestEvent */
+
 const OK_RESPONSE = { statusCode: 200 };
 
+/**
+ * @param {number} installationId
+ * @param {string} contentId
+ */
 async function addToProject(installationId, contentId) {
   const app = new App({
     appId: 311508,
@@ -24,6 +35,7 @@ async function addToProject(installationId, contentId) {
   const projectNumber = 3;
   const ownerType = "organization";
 
+  // Get the Project ID for the "Sprint Planing" project (no. 3 in our org)
   const idResp = await octokit.graphql(
     `query getProject($projectOwnerName: String!, $projectNumber: Int!) {
       ${ownerType}(login: $projectOwnerName) {
@@ -38,8 +50,10 @@ async function addToProject(installationId, contentId) {
     },
   );
 
+  // Extract the actual Project ID
   const projectId = idResp[ownerType]?.projectV2.id;
 
+  // Add the Issue or Pull Request to the Project
   await octokit.graphql(
     `mutation addItemToProject {
       addProjectV2ItemById(
@@ -51,6 +65,9 @@ async function addToProject(installationId, contentId) {
   );
 }
 
+/**
+ * @param {IssuesEvent} payload
+ */
 async function handleIssue(payload) {
   console.log(JSON.stringify(payload));
   if (payload.action === "opened" && payload.issue.state === "open") {
@@ -58,6 +75,9 @@ async function handleIssue(payload) {
   }
 }
 
+/**
+ * @param {PullRequestEvent} payload
+ */
 async function handlePullRequest(payload) {
   console.log(JSON.stringify(payload));
   if (payload.action === "opened" && payload.pull_request.state === "open") {
@@ -65,6 +85,9 @@ async function handlePullRequest(payload) {
   }
 }
 
+/**
+ * @param {APIGatewayProxyEventV2} event
+ */
 export const handler = async (event) => {
   console.log(JSON.stringify(event));
   const githubSignature = event.headers["x-hub-signature"].split("=")[1];

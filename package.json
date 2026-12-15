@@ -24,6 +24,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "*",
+    "@octokit/openapi-webhooks-types": "*",
     "@types/aws-lambda": "*",
     "@types/node": "*",
     "jsdoc": "*",
