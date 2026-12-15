@@ -9,7 +9,7 @@ s3_prefix = "github-toolkit"
 confirm_changeset = false
 capabilities = "CAPABILITY_IAM"
 region = "us-east-2"
-resolve_s3 = true
+s3_bucket = "aws-sam-cli-managed-default-samclisourcebucket-1x0dmn1dmp2ru"
 
 # Parameter overrides only need to be included when a parameter is changing
 #
